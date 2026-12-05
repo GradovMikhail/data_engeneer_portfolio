@@ -10,13 +10,13 @@ def extract() -> str:
     return "rows=1000"
 
 def transform(**context) -> str:
-    ti=context("ti")
+    ti=context["ti"]
     rows=ti.xcom_pull(task_ids="extract")
     print(f"transform: got {rows}")
     return "cleaned"
 
 def load(**context) -> None:
-    ti=context("ti")
+    ti=context["ti"]
     cleaned=ti.xcom_pull(task_ids="transform")
     print(f"load: writing {cleaned}")
 
