@@ -1,5 +1,5 @@
 from datetime import datetime, timedelta
-from airflow.decorators import dag, task # type: ignore
+from airflow.decorators import dag, task # type: ignore[import-untyped]
 
 
 @dag(
@@ -10,7 +10,6 @@ from airflow.decorators import dag, task # type: ignore
     default_args={"retries": 2, "retry_delay": timedelta(minutes=1)},
     tags=["learning"],
 )
-
 def etl_pipeline():
 
     @task
@@ -30,7 +29,3 @@ def etl_pipeline():
     load(transform(extract()))
 
 etl_pipeline()
-
-
-    
-
