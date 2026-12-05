@@ -27,20 +27,20 @@ def etl_branch():
         print("load: writing data")
 
     @task
-    def notify_empty() ->  None:
+    def notify_empty() -> None:
         print("nothing to load - notifying")
 
-    @task(trigger_rule="none_failed_min_one_success") 
+    @task(trigger_rule="none_failed_min_one_success")
     def end() -> None:
-        print("pipline finished")
+        print("pipeline finished")
 
     row_count = extract()
     branch = choose_path(row_count)
     load_task = load()
-    empty_task = notify_empty()
+    notify_task = notify_empty()
 
-    branch >> [load_task, empty_task]
-    [load_task, empty_task] >> end()
+    branch >> [load_task, notify_task]
+    [load_task, notify_task] >> end()
 
 etl_branch()
 
