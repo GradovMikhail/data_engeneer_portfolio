@@ -17,19 +17,17 @@ def etl_pipeline():
         return ["a.csv", "b.csv", "c.csv", "d.csv"]
     
     @task
-    def process_file(filename: str) -> None:
+    def process_file(filename: str) -> str:
         print(f"processing {filename}")
-        return print(f"{filename} done")
+        return f"{filename} done"
 
     @task 
     def summarize(results: list[str]) -> int:
         print(f"total: {len(results)} files")
         return len(results)
 
-    summarize(process_file(list_files()))
+    files = list_files()
+    processed = process_file.expand(filename=files)
+    summarize(processed)
 
 etl_pipeline()
-
-
-    
-
