@@ -1,8 +1,6 @@
 from datetime import datetime
 from airflow import DAG # type: ignore
-from airflow.operators.bash import BashOperator # type: ignore
 from airflow.operators.python import PythonOperator # type: ignore
-from airflow.operators.empty import EmptyOperator # type: ignore
 
 
 def extract() -> str:
@@ -10,14 +8,14 @@ def extract() -> str:
     return "rows=1000"
 
 def transform(**context) -> str:
-    ti=context["ti"]
-    rows=ti.xcom_pull(task_ids="extract")
+    ti = context["ti"]
+    rows = ti.xcom_pull(task_ids="extract")
     print(f"transform: got {rows}")
     return "cleaned"
 
 def load(**context) -> None:
-    ti=context["ti"]
-    cleaned=ti.xcom_pull(task_ids="transform")
+    ti = context["ti"]
+    cleaned = ti.xcom_pull(task_ids="transform")
     print(f"load: writing {cleaned}")
 
 
