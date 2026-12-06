@@ -72,3 +72,5 @@ def etl():
 
 
 etl()
+
+#ERROR - Failed to execute job 1295 for task load_dim_channel (Excel file format cannot be determined, you must specify an engine manually.; 278)
