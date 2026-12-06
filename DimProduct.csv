@@ -1,0 +1,20 @@
+﻿ProductSK,ProductID,ProductName,Category,Subcategory,Brand,UnitCost,ValidFrom,ValidTo,IsCurrent
+1,1,Laptop Pro 14,Electronics,Laptops,TechBrand,600.0,2024-01-01,9999-12-31,1
+2,2,Laptop Air 13,Electronics,Laptops,TechBrand,500.0,2024-01-01,2024-11-20,0
+3,2,Laptop Air 13,Electronics,Laptops,TechBrand,578.79,2024-11-20,9999-12-31,1
+4,3,Smartphone X,Electronics,Phones,TechBrand,400.0,2024-01-01,9999-12-31,1
+5,4,Smartphone Y,Electronics,Phones,TechBrand,350.0,2024-01-01,9999-12-31,1
+6,5,Tablet S,Electronics,Tablets,TechBrand,300.0,2024-01-01,2024-08-12,0
+7,5,Tablet S,Electronics,Tablets,TechBrand,357.81,2024-08-12,9999-12-31,1
+8,6,Office Chair A,Furniture,Chairs,HomeBrand,200.0,2024-01-01,9999-12-31,1
+9,7,Office Chair B,Furniture,Chairs,HomeBrand,180.0,2024-01-01,2024-12-13,0
+10,7,Office Chair B,Furniture,Chairs,HomeBrand,204.45,2024-12-13,9999-12-31,1
+11,8,Desk Wood,Furniture,Desks,HomeBrand,250.0,2024-01-01,2024-07-27,0
+12,8,Desk Wood,Furniture,Desks,HomeBrand,258.78,2024-07-27,9999-12-31,1
+13,9,Bookshelf,Furniture,Shelves,HomeBrand,150.0,2024-01-01,2024-09-18,0
+14,9,Bookshelf,Furniture,Shelves,HomeBrand,176.7,2024-09-18,9999-12-31,1
+15,10,Coffee Maker,Appliances,Kitchen,HomeBrand,120.0,2024-01-01,2024-11-17,0
+16,10,Coffee Maker,Appliances,Kitchen,HomeBrand,137.62,2024-11-17,9999-12-31,1
+17,11,Blender,Appliances,Kitchen,HomeBrand,80.0,2024-01-01,2024-10-04,0
+18,11,Blender,Appliances,Kitchen,HomeBrand,77.45,2024-10-04,9999-12-31,1
+19,12,Vacuum Cleaner,Appliances,Cleaning,HomeBrand,200.0,2024-01-01,9999-12-31,1
