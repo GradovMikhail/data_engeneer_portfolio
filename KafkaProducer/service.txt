@@ -1,0 +1,4 @@
+-- запуск продюсеса
+launchctl load ~/Library/LaunchAgents/com.user.bcs-producer.plist
+-- остановка продюсера
+launchctl unload ~/Library/LaunchAgents/com.user.bcs-producer.plist
