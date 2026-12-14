@@ -1,0 +1,10 @@
+docker rm -f clickhouse-server
+
+docker run -d --name clickhouse-server \
+  --ulimit nofile=262144:262144 \
+  -p 8123:8123 -p 9000:9000 \
+  --add-host=host.docker.internal:host-gateway \
+  -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1 \
+  -v clickhouse-data-volume:/var/lib/clickhouse \
+  --log-opt max-size=10m --log-opt max-file=3 \
+  clickhouse/clickhouse-server:latest
