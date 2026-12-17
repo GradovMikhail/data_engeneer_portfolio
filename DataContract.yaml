@@ -1,0 +1,131 @@
+
+apiVersion: v2.2.0
+kind: DataContract
+id: urn:datacontract:dip-to-kafka-orders-v1
+info:
+  title: Передача событий по заказам из DIP в Kafka
+  version: 1.0.0
+  status: draft # draft -> active -> deprecated
+  description: >
+    Контракт определяет структуру событий, правила валидации, гарантии доставки 
+    и зоны ответственности при передаче данных о заказах из DIP в топик Kafka.
+  owner: Команда DIP (Producer)
+  consumers:
+    - Команда DWH / Интеграционная шина (Consumer)
+
+# 1. Технические параметры подключения и топика
+servers:
+  production:
+    type: kafka
+    host: kafka-prod.company.local:9092
+    topic: prod.dip.orders.events.v1
+    format: json # или avro / protobuf (при наличии Schema Registry)
+    partitions: 6
+    replicationFactor: 3
+    retention: 7d # Срок хранения сообщений в топике
+    key: order_id # Ключ партиционирования (гарантирует порядок событий по одному заказу)
+
+# 2. Схема данных и бизнес-правила валидации
+schema:
+  type: object
+  required:
+    - event_id
+    - event_type
+    - event_timestamp
+    - order_id
+    - payload
+  properties:
+    event_id:
+      type: string
+      format: uuid
+      description: Уникальный ID события для дедупликации на стороне потребителя
+      example: "550e8400-e29b-41d4-a716-446655440000"
+    event_type:
+      type: string
+      enum: ["ORDER_CREATED", "ORDER_UPDATED", "ORDER_CANCELLED"]
+      description: Тип бизнес-события
+    event_timestamp:
+      type: string
+      format: date-time # ISO 8601 в UTC
+      description: Время генерации события в системе-источнике (UTC)
+      example: "2026-12-17T13:20:00Z"
+    order_id:
+      type: string
+      minLength: 1
+      description: Бизнес-ключ заказа (используется как Kafka Message Key)
+    payload:
+      type: object
+      required:
+        - status
+        - total_amount
+        - currency
+      properties:
+        status:
+          type: string
+          description: Текущий статус заказа
+        total_amount:
+          type: number
+          minimum: 0
+          description: Итоговая сумма заказа (не может быть отрицательной)
+        currency:
+          type: string
+          pattern: "^[A-Z]{3}$"
+          description: Код валюты по ISO 4217 (например, RUB)
+        customer_id:
+          type: ["string", "null"]
+          description: ID клиента (может быть null для неавторизованных заказов)
+
+# 3. Уровень сервиса (SLA) и гарантии
+serviceLevels:
+  availability:
+    description: Доступность отправки событий со стороны DIP
+    percentage: 99.9%
+  latency:
+    description: Максимальная задержка от фиксации транзакции в DIP до записи в Kafka
+    threshold: 5s (p99)
+  throughput:
+    description: Ожидаемая нагрузка
+    average: 50 msg/sec
+    peak: 500 msg/sec
+  deliveryGuarantee: at-least-once # Потребитель обязан обеспечивать идемпотентность по event_id
+
+# 4. Правила качества данных (Data Quality) и обработка ошибок
+quality:
+  rules:
+    - name: Отсутствие дублей за окно
+      metric: duplicate_rate
+      threshold: "< 0.1% за 1 час"
+    - name: Полнота обязательных полей
+      metric: null_rate_required
+      threshold: "0%"
+  errorHandling:
+    producerSide: >
+      DIP не отправляет в основной топик сообщения, не прошедшие локальную валидацию схемы.
+    consumerSide: >
+      Если потребитель получает невалидное сообщение (poison pill), оно отправляется 
+      в топик prod.dip.orders.events.v1.dlq с заголовком причины ошибки, 
+      а чтение основного потока не блокируется.
+
+# 5. Эволюция схемы и управление изменениями
+governance:
+  compatibility: BACKWARD # Обратная совместимость
+  allowedChangesWithoutNewVersion:
+    - Добавление новых необязательных (nullable) полей в payload
+    - Расширение списка значений enum (по предварительному уведомлению за 3 рабочих дня)
+  breakingChanges:
+    - Удаление или переименование существующих полей
+    - Изменение типа данных поля
+    - Изменение семантики/логики расчета поля
+    - Изменение ключа партиционирования
+  breakingChangeProcess: >
+    Требуется создание нового топика (v2), параллельная запись в v1 и v2 
+    в течение 14 календарных дней (migration window) и согласование с потребителями.
+
+# 6. Безопасность и ПДн
+security:
+  containsPII: false # Если true, указать какие поля маскируются/шифруются
+  accessControl:
+    write:
+      - service-account-dip-prod
+    read:
+      - service-account-dwh-consumer
