@@ -1,90 +1,109 @@
 apiVersion: v3.2.0
 kind: DataContract
-id: urn:datacontract:galaktika:dip-to-kafka-orders
-version: 1.1.0
-status: active
-name: Передача событий по заказам из DIP в Kafka
-domain: orders
+id: urn:datacontract:galaktika:dip-kafka-bidirectional
+version: 1.0.0
+status: draft                     # draft -> active (после согласования пилота) -> deprecated
+name: DIP ↔ Kafka двусторонний обмен событиями (пилот)
+domain: integration
 tenant: galaktika
 
 description:
   purpose: >
-    Контракт фиксирует структуру событий, правила валидации, гарантии доставки
-    и зоны ответственности при передаче данных о заказах из DIP в топик Kafka.
+    Разовая договорённость о едином формате и правилах двустороннего обмена
+    событиями между DIP (Data Integration Platform) и Kafka. Определяет
+    общий конверт события, направления обмена, гарантии доставки, SLA,
+    владельцев и порядок изменений — до оформления СНД и проектной документации.
   usage: >
-    Producer (DIP) публикует события в топик prod.dip.orders.events.v1.
-    Consumer (DWH/Bronze) читает топик и пишет в ClickHouse bronze.raw_orders.
-    Consumer обеспечивает идемпотентность по event_id (окно 24 ч).
+    Направление A (DIP → Kafka): DIP публикует бизнес-события в топики
+    prod.dip.events.v1.<domain>. Consumer'ы (ClickHouse Bronze, DWH, BI)
+    читают из топиков.
+    Направление B (Kafka → DIP): DIP потребляет команды/события из
+    топиков prod.dip.commands.v1.<domain> для интеграции во внешние системы.
   limitations: >
-    Контракт не покрывает бизнес-логику исходной ERP/CRM — только события,
-    которые DIP публикует после валидации.
+    Пилот ограничен доменами "orders" (направление A) и "sync" (направление B).
+    Расширение на другие домены — после согласования подхода.
   authoritativeDefinitions:
     - type: businessDefinition
-      url: https://wiki.company.local/orders/order-statuses
-      description: Справочник статусов заказа
+      url: https://wiki.galactika.local/dip/event-envelope-standard
+      description: Стандарт конверта события DIP
+    - type: technicalDefinition
+      url: https://wiki.galactika.local/dip/kafka-topology
+      description: Топология топиков и ACL
 
 tags:
-  - orders
   - dip
   - kafka
-  - bronze
-  - clickhouse
+  - integration
+  - bidirectional
+  - pilot
 
 team:
-  name: DIP Integration Team
-  description: Команда-производитель событий, владелец контракта
+  name: DIP Integration Team (владелец контракта)
+  description: Отдел DIP — владелец контракта, отвечает за публикацию (A) и потребление (B)
   members:
     - username: dip-owner
-      name: Иван Петров
+      name: Владелец DIP
       role: Owner
-      dateIn: "2026-12-17"
     - username: dip-oncall
       name: DIP On-call
       role: On-call
-    - username: mikhail.gradov
-      name: Михаил Градов
-      role: Consumer (DWH/Bronze)
-      dateIn: "2026-12-17"
+  consumers:
+    - name: Отдел DWH / Kafka
+      role: Consumer направления A, Producer направления B (команды)
+    - name: Отдел BI
+      role: Consumer направления A
 
 # ─────────────────────────────────────────────────────────────────
-# Серверы: Kafka-топик (транспорт) + ClickHouse Bronze (назначение)
+# Серверы: один Kafka-кластер, разные топики для каждого направления
 # ─────────────────────────────────────────────────────────────────
 servers:
   - server: kafka-prod
     type: kafka
-    host: kafka-prod.company.local:9092
-    topic: prod.dip.orders.events.v1
+    host: kafka-prod.galaktika.local:9092
     format: json
+    schemaRegistry:
+      url: https://schema-registry.galaktika.local
+      compatibility: BACKWARD_TRANSITIVE
+    messageHeaders:
+      content-type: application/json
+      schema-version: "1.0.0"
+      trace-id: uuid (optional)
+
+  # Направление A: DIP → Kafka
+  - server: kafka-outbound
+    type: kafka
+    host: kafka-prod.galaktika.local:9092
+    topic: prod.dip.events.v1.orders
     partitions: 6
     replicationFactor: 3
     retention: 7d
     cleanupPolicy: delete
     key: order_id
-    schemaRegistry:
-      url: https://schema-registry.company.local
-      subject: prod.dip.orders.events.v1-value
-      compatibility: BACKWARD_TRANSITIVE
-    messageHeaders:
-      content-type: application/json
-      trace-id: uuid (optional)
-      schema-version: "1.1.0"
+    description: Топик для событий DIP → Kafka (consumer'ы: ClickHouse Bronze, DWH, BI)
 
-  - server: clickhouse-bronze
-    type: clickhouse
-    host: clickhouse-1.company.local
-    port: 8123
-    database: bronze
-    schema: raw_orders
-    description: Целевая таблица Consumer (DWH/Bronze)
+  # Направление B: Kafka → DIP
+  - server: kafka-inbound
+    type: kafka
+    host: kafka-prod.galaktika.local:9092
+    topic: prod.dip.commands.v1.sync
+    partitions: 3
+    replicationFactor: 3
+    retention: 3d
+    cleanupPolicy: delete
+    key: entity_id
+    description: Топик для команд Kafka → DIP (producer'ы: DWH/Kafka-команда, ERP-интеграции)
 
 # ─────────────────────────────────────────────────────────────────
-# Схема: одно событие = один JSON-объект
+# Схемы: общий конверт + два направления
 # ─────────────────────────────────────────────────────────────────
 schema:
-  - name: orders_event
-    physicalName: prod.dip.orders.events.v1
-    physicalType: topic
-    description: Событие по заказу, публикуемое DIP
+
+  # ─── Общий конверт события (единый для обоих направлений) ───
+  - name: event_envelope
+    physicalType: envelope
+    description: >
+      Обязательный конверт для любого события в обоих направлениях.
+      Гарантирует единый формат для трассировки, дедупликации и роутинга.
     properties:
       - name: event_id
         logicalType: string
@@ -92,15 +111,14 @@ schema:
         required: true
         unique: true
         format: uuid
-        description: Уникальный ID события для дедупликации на стороне Consumer
+        description: Уникальный ID события (идемпотентность на стороне Consumer)
         example: "550e8400-e29b-41d4-a716-446655440000"
 
       - name: event_type
         logicalType: string
         physicalType: string
         required: true
-        enum: ["ORDER_CREATED", "ORDER_UPDATED", "ORDER_CANCELLED"]
-        description: Тип бизнес-события
+        description: Тип события (для направления A — бизнес-событие, для B — команда)
         example: "ORDER_CREATED"
 
       - name: event_timestamp
@@ -108,290 +126,366 @@ schema:
         physicalType: timestamp
         required: true
         format: date-time
-        description: >
-          Время генерации события в DIP (UTC, ISO 8601). НЕ равно времени
-          бизнес-операции в ERP/CRM — для этого используйте business_timestamp.
-        example: "2026-12-17T13:20:00Z"
-
-      - name: order_id
-        logicalType: string
-        physicalType: string
-        required: true
-        minLength: 1
-        description: Бизнес-ключ заказа (используется как Kafka Message Key)
-        example: "ORD-2026-000123"
+        description: Время генерации события (UTC, ISO 8601)
+        example: "2026-12-24T10:15:00Z"
 
       - name: correlation_id
         logicalType: string
         physicalType: string
         required: false
         format: uuid
-        description: ID для сквозной трассировки (OpenTelemetry trace_id)
+        description: ID для сквозной трассировки (связь события-причины и следствия)
         example: "9f1c2b3e-4d5f-6a7b-8c9d-0e1f2a3b4c5d"
+
+      - name: source_system
+        logicalType: string
+        physicalType: string
+        required: true
+        enum: ["DIP", "DWH", "ERP", "BI"]
+        description: Система-инициатор события
+        example: "DIP"
 
       - name: payload
         logicalType: object
         physicalType: object
         required: true
-        description: Полезная нагрузка события
+        description: Полезная нагрузка (доменные поля события)
+
+  # ─── Направление A: DIP → Kafka ───
+  - name: outbound_event_orders
+    physicalName: prod.dip.events.v1.orders
+    physicalType: topic
+    description: >
+      Направление A. События по заказам, публикуемые DIP.
+      Потребители: ClickHouse Bronze (raw_orders), DWH, BI.
+    properties:
+      - name: event_id
+        logicalType: string
+        format: uuid
+        required: true
+      - name: event_type
+        logicalType: string
+        enum: ["ORDER_CREATED", "ORDER_UPDATED", "ORDER_CANCELLED", "ORDER_PAID"]
+        required: true
+      - name: event_timestamp
+        logicalType: string
+        format: date-time
+        required: true
+      - name: correlation_id
+        logicalType: string
+        format: uuid
+        required: false
+      - name: source_system
+        logicalType: string
+        required: true
+        enum: ["DIP"]
+      - name: order_id
+        logicalType: string
+        required: true
+        description: Бизнес-ключ заказа (Kafka message key)
+      - name: payload
+        logicalType: object
+        required: true
         properties:
           - name: status
             logicalType: string
-            physicalType: string
             required: true
             enum: ["NEW", "PAID", "SHIPPED", "DELIVERED", "CANCELLED", "REFUNDED"]
-            description: >
-              Текущий статус заказа. Устанавливается DIP при переходе между
-              состояниями. Расширение enum — с уведомлением за 3 рабочих дня.
-            example: "NEW"
-
           - name: total_amount
             logicalType: number
-            physicalType: decimal
             required: true
             exclusiveMinimum: true
             minimum: 0
-            maximum: 1000000000
             multipleOf: 0.01
-            description: Итоговая сумма заказа, 2 знака после запятой
-            example: 1500.00
-
           - name: currency
             logicalType: string
-            physicalType: string
             required: true
             pattern: "^[A-Z]{3}$"
-            description: Код валюты по ISO 4217 (например, RUB)
-            example: "RUB"
-
           - name: customer_id
             logicalType: string
-            physicalType: string
             required: false
             nullable: true
-            description: ID клиента (может быть null для неавторизованных заказов)
-            example: "CUST-789"
+            description: Псевдонимизированный идентификатор (PII-классификация)
 
-          - name: business_timestamp
+  # ─── Направление B: Kafka → DIP ───
+  - name: inbound_command_sync
+    physicalName: prod.dip.commands.v1.sync
+    physicalType: topic
+    description: >
+      Направление B. Команды для DIP от смежных систем (DWH/Kafka-команда,
+      ERP-интеграции). DIP потребляет и выполняет действие во внешней системе,
+      публикуя результат в топик направления A (например, ORDER_UPDATED).
+    properties:
+      - name: event_id
+        logicalType: string
+        format: uuid
+        required: true
+      - name: event_type
+        logicalType: string
+        enum: ["SYNC_REQUEST", "ENTITY_UPDATED", "ENTITY_DELETED"]
+        required: true
+      - name: event_timestamp
+        logicalType: string
+        format: date-time
+        required: true
+      - name: correlation_id
+        logicalType: string
+        format: uuid
+        required: true
+        description: >
+          Обязателен в направлении B — по нему DIP свяжет команду с ответным
+          событием в направлении A (ORDER_UPDATED / SYNC_RESPONSE)
+      - name: source_system
+        logicalType: string
+        required: true
+        enum: ["DWH", "ERP", "BI"]
+      - name: entity_id
+        logicalType: string
+        required: true
+        description: Идентификатор сущности (Kafka message key)
+      - name: payload
+        logicalType: object
+        required: true
+        properties:
+          - name: entity_type
             logicalType: string
-            physicalType: timestamp
+            required: true
+            enum: ["ORDER", "CUSTOMER", "PRODUCT"]
+          - name: action
+            logicalType: string
+            required: true
+            enum: ["CREATE", "UPDATE", "DELETE"]
+          - name: fields
+            logicalType: object
+            required: true
+            description: Поля сущности для синхронизации
+          - name: requested_by
+            logicalType: string
             required: false
-            format: date-time
-            description: >
-              Время бизнес-операции в исходной ERP/CRM (UTC). Опционально.
-            example: "2026-12-17T13:15:00Z"
+            description: Инициатор (пользователь/сервис) для аудита
 
 # ─────────────────────────────────────────────────────────────────
-# Идемпотентность на стороне Consumer
+# Двустороннее взаимодействие: как направления связаны
+# ─────────────────────────────────────────────────────────────────
+interactionModel:
+  description: >
+    Двусторонний обмен между DIP и Kafka. Команда из направления B
+    порождает событие-ответ в направлении A, связанные через correlation_id.
+  flows:
+    - name: DIP-outbound (A)
+      direction: DIP → Kafka
+      trigger: Бизнес-операция в DIP (заказ создан/оплачен/отменён)
+      topic: prod.dip.events.v1.orders
+      event_types: ["ORDER_CREATED", "ORDER_UPDATED", "ORDER_CANCELLED", "ORDER_PAID"]
+      consumers: ["clickhouse-bronze", "dwh-silver", "bi-gold"]
+      response_topic: null
+
+    - name: DIP-inbound (B)
+      direction: Kafka → DIP
+      trigger: Команда от смежной системы (DWH/ERP)
+      topic: prod.dip.commands.v1.sync
+      event_types: ["SYNC_REQUEST", "ENTITY_UPDATED", "ENTITY_DELETED"]
+      producers: ["dwh-sync-service", "erp-connector"]
+      response_topic: prod.dip.events.v1.orders
+      response_event_type: "ORDER_UPDATED"
+      correlation: correlation_id (обязателен)
+
+  correlationRules:
+    - Команда SYNC_REQUEST (B) → DIP выполняет → публикует ORDER_UPDATED (A)
+      с тем же correlation_id.
+    - Consumer (ClickHouse Bronze) видит и команду (B), и ответ (A) —
+      по correlation_id восстанавливается полная картина «запрос → ответ».
+
+# ─────────────────────────────────────────────────────────────────
+# Идемпотентность
 # ─────────────────────────────────────────────────────────────────
 idempotency:
   strategy: deduplication-by-key
   key: event_id
   window: 24h
-  consumerObligation: >
-    Consumer (DWH/Bronze) обязан хранить event_id и игнорировать повторные
-    вставки в окне 24 ч. Для ClickHouse: ReplacingMergeTree(event_id) + FINAL
-    на чтении, либо отдельная дедупликация в staging-таблице.
   producerObligation: >
-    DIP гарантирует уникальность event_id в рамках окна 24 ч и не отправляет
-    одно и то же событие в основной топик повторно, кроме ретраев при сбое.
+    DIP гарантирует уникальность event_id в рамках окна 24 ч для обоих
+    направлений. При ретраях используется тот же event_id.
+  consumerObligation: >
+    Все Consumer'ы (в т.ч. ClickHouse Bronze) обязаны хранить event_id
+    и игнорировать повторные вставки в окне 24 ч. Для ClickHouse —
+    ReplacingMergeTree(event_id) + FINAL, либо дедупликация в staging.
 
 # ─────────────────────────────────────────────────────────────────
-# Правила качества данных
+# Правила качества
 # ─────────────────────────────────────────────────────────────────
 quality:
   - name: event-id-not-null
-    description: event_id не может быть пустым
     type: library
     metric: nullValues
     mustBe: 0
-    element: orders_event.event_id
+    element: event_envelope.event_id
 
-  - name: event-id-unique
-    description: event_id не должен дублироваться в основном топике
+  - name: event-id-unique-window
     type: library
     metric: duplicateValues
     mustBe: 0
-    element: orders_event.event_id
+    element: event_envelope.event_id
+    arguments:
+      window: 24h
 
-  - name: order-id-not-null
-    description: order_id не может быть пустым (ключ партиционирования)
+  - name: correlation-required-inbound
+    description: В направлении B correlation_id обязателен
+    type: sql
+    query: >
+      SELECT count()
+      FROM prod.dip.commands.v1.sync
+      WHERE correlation_id IS NULL OR correlation_id = ''
+    mustBe: 0
+
+  - name: payload-non-empty
     type: library
     metric: nullValues
     mustBe: 0
-    element: orders_event.order_id
-
-  - name: status-valid
-    description: status должен быть из допустимого enum
-    type: library
-    metric: invalidValues
-    mustBe: 0
-    element: orders_event.payload.status
-
-  - name: total-amount-positive
-    description: total_amount строго больше 0
-    type: library
-    metric: invalidValues
-    mustBe: 0
-    element: orders_event.payload.total_amount
-    arguments:
-      condition: "total_amount > 0"
-
-  - name: currency-iso4217
-    description: currency должна соответствовать ISO 4217
-    type: library
-    metric: invalidValues
-    mustBe: 0
-    element: orders_event.payload.currency
-    arguments:
-      condition: "currency ~ '^[A-Z]{3}$'"
-
-  - name: events-not-empty
-    description: В топике должны быть события за час
-    type: library
-    metric: rowCount
-    mustBeGreaterThan: 0
-    element: orders_event
-    arguments:
-      window: 1h
-
-  - name: duplicate-rate-window
-    description: Доля дублей за час не должна превышать 0.1%
-    type: sql
-    query: >
-      SELECT
-        100.0 * countIf(cnt > 1) / count() AS dup_rate
-      FROM (
-        SELECT event_id, count() AS cnt
-        FROM bronze.raw_orders
-        WHERE event_time >= now() - INTERVAL 1 HOUR
-        GROUP BY event_id
-      )
-    mustBeLessThan: 0.1
+    element: event_envelope.payload
 
 # ─────────────────────────────────────────────────────────────────
-# SLA: доступность, задержка, пропускная способность
+# SLA — по каждому направлению отдельно
 # ─────────────────────────────────────────────────────────────────
 slaProperties:
   - property: availability
     value: 99.9
     unit: percent
-    description: Доступность отправки событий со стороны DIP
+    description: Доступность Kafka-кластера (оба направления)
     driver: operational
 
   - property: latency
     value: 5
     unit: s
-    element: orders_event.event_timestamp
     description: >
-      Максимальная задержка от фиксации транзакции в DIP до записи в Kafka
-      (p99). Измеряется как now() - event_timestamp при записи в Kafka.
+      Направление A: макс. задержка от события в DIP до записи в Kafka (p99).
+      Направление B: макс. задержка от публикации команды до ответа DIP (p99).
     driver: operational
 
   - property: throughput
     value: 500
     unit: messages/second
-    description: Пиковая пропускная способность (average — 50 msg/sec)
+    description: Пиковая пропускная способность (суммарно A + B)
     driver: operational
 
   - property: retention
     value: 7
     unit: days
-    description: Срок хранения сообщений в топике
+    description: Retention для направления A (B — 3 дня)
     driver: operational
 
 # ─────────────────────────────────────────────────────────────────
-# Гарантии доставки и обработка ошибок
+# Гарантии доставки и ошибки
 # ─────────────────────────────────────────────────────────────────
 deliveryGuarantee: at-least-once
 
 errorHandling:
-  producerSide:
-    dlqTopic: prod.dip.orders.events.v1.dlq
+  outbound (A):
+    dlqTopic: prod.dip.events.v1.orders.dlq
     dlqOwner: DIP Integration Team
     description: >
-      DIP не отправляет в основной топик сообщения, не прошедшие локальную
-      валидацию схемы. Отбракованные сообщения пишутся в DLQ с заголовком
-      error-reason. DLQ мониторится DIP; алерт при > 0 сообщений в час.
-  consumerSide:
-    dlqTopic: prod.dip.orders.events.v1.dlq
-    dlqOwner: DWH/Bronze Team
+      DIP не публикует в основной топик события, не прошедшие локальную
+      валидацию. Отбракованные — в DLQ с заголовком error-reason.
+  inbound (B):
+    dlqTopic: prod.dip.commands.v1.sync.dlq
+    dlqOwner: DIP Integration Team (потребитель), DWH/Kafka Team (producer)
     description: >
-      Если Consumer получает невалидное сообщение (poison pill), оно
-      отправляется в DLQ с заголовком причины ошибки, а чтение основного
-      потока не блокируется.
+      DIP при ошибке обработки команды отправляет событие-ответ
+      с event_type = SYNC_FAILED (или пишет в DLQ B) с error-reason.
+      Команда не «зависает» в основном топике.
 
 # ─────────────────────────────────────────────────────────────────
-# Governance: совместимость и изменения
+# Governance
 # ─────────────────────────────────────────────────────────────────
 governance:
   compatibility: BACKWARD_TRANSITIVE
   allowedChangesWithoutNewVersion:
-    - Добавление новых необязательных (nullable) полей в payload
-    - Расширение списка значений enum (по уведомлению за 3 рабочих дня)
-    - Добавление новых необязательных заголовков сообщений
+    - Добавление новых необязательных полей в payload
+    - Расширение enum (уведомление за 3 рабочих дня)
+    - Добавление новых event_type (для каждого — отдельная запись в СНД)
   breakingChanges:
-    - Удаление или переименование существующих полей
-    - Изменение типа данных поля
-    - Изменение семантики/логики расчёта поля (например, total_amount с НДС → без НДС)
-    - Изменение ключа партиционирования (order_id → другой ключ)
+    - Удаление/переименование полей
+    - Изменение типа данных
+    - Изменение семантики поля
+    - Изменение ключа партиционирования (order_id / entity_id)
     - Удаление значения из enum
+    - Изменение корреляционной логики (correlation_id)
   breakingChangeProcess: >
-    Требуется создание нового топика (v2), параллельная запись в v1 и v2
-    в течение 14 календарных дней (migration window) и согласование
-    с потребителями. Устаревшие поля помечаются deprecated: true и
-    поддерживаются минимум 2 версии схемы (≈ 6 месяцев).
+    Новый мажорный топик (v2), параллельная работа v1 и v2 не менее
+    14 календарных дней, согласование с отделом DIP и Kafka/DWH.
   deprecationPolicy: >
-    Поле помечается deprecated и остаётся доступным не менее 2 мажорных
-    версий схемы. После — удаляется в новом мажоре с новым топиком.
+    Устаревшие поля помечаются deprecated и поддерживаются не менее
+    2 мажорных версий (≈ 6 месяцев).
 
 # ─────────────────────────────────────────────────────────────────
-# Безопасность и ПДн
+# Безопасность
 # ─────────────────────────────────────────────────────────────────
 security:
   containsPII: true
   piiFields:
-    - path: payload.customer_id
+    - path: outbound_event_orders.payload.customer_id
       classification: internal_pseudonymous
-      description: >
-        Псевдонимизированный идентификатор клиента. Не является прямым
-        идентификатором, но ассоциируется с физлицом. Маскируется в Silver,
-        запрещена выгрузка в публичные витрины.
-      masking: "Хэширование или маскирование на слое Silver"
+      masking: "Хэширование/маскирование на слое Silver"
   accessControl:
-    write:
+    # направление A
+    produce (A):
       - service-account-dip-prod
-    read:
+    consume (A):
       - service-account-dwh-consumer
-      - service-account-audit
+      - service-account-bi-reader
+    # направление B
+    produce (B):
+      - service-account-dwh-sync
+      - service-account-erp-connector
+    consume (B):
+      - service-account-dip-prod
 
 # ─────────────────────────────────────────────────────────────────
-# Примеры сообщений
+# Примеры: по одному на каждое направление
 # ─────────────────────────────────────────────────────────────────
 examples:
-  - eventType: ORDER_CREATED
-    payload:
+  - direction: A (DIP → Kafka)
+    topic: prod.dip.events.v1.orders
+    message:
       event_id: "550e8400-e29b-41d4-a716-446655440000"
       event_type: "ORDER_CREATED"
-      event_timestamp: "2026-12-17T13:20:00Z"
-      order_id: "ORD-2026-000123"
+      event_timestamp: "2026-12-24T10:15:00Z"
       correlation_id: "9f1c2b3e-4d5f-6a7b-8c9d-0e1f2a3b4c5d"
+      source_system: "DIP"
+      order_id: "ORD-2026-000123"
       payload:
         status: "NEW"
         total_amount: 1500.00
         currency: "RUB"
         customer_id: "CUST-789"
-        business_timestamp: "2026-12-17T13:15:00Z"
 
-  - eventType: ORDER_CANCELLED
-    payload:
+  - direction: B (Kafka → DIP)
+    topic: prod.dip.commands.v1.sync
+    message:
       event_id: "660e8400-e29b-41d4-a716-446655440001"
-      event_type: "ORDER_CANCELLED"
-      event_timestamp: "2026-12-17T14:05:00Z"
-      order_id: "ORD-2026-000123"
+      event_type: "SYNC_REQUEST"
+      event_timestamp: "2026-12-24T10:14:55Z"
       correlation_id: "9f1c2b3e-4d5f-6a7b-8c9d-0e1f2a3b4c5d"
+      source_system: "DWH"
+      entity_id: "ORD-2026-000123"
       payload:
-        status: "CANCELLED"
+        entity_type: "ORDER"
+        action: "UPDATE"
+        fields:
+          status: "PAID"
+        requested_by: "sync-service"
+
+  - direction: A (ответ на команду B)
+    topic: prod.dip.events.v1.orders
+    message:
+      event_id: "770e8400-e29b-41d4-a716-446655440002"
+      event_type: "ORDER_UPDATED"
+      event_timestamp: "2026-12-24T10:15:02Z"
+      correlation_id: "9f1c2b3e-4d5f-6a7b-8c9d-0e1f2a3b4c5d"  # тот же, что в B
+      source_system: "DIP"
+      order_id: "ORD-2026-000123"
+      payload:
+        status: "PAID"
         total_amount: 1500.00
         currency: "RUB"
         customer_id: "CUST-789"
@@ -401,22 +495,13 @@ examples:
 # ─────────────────────────────────────────────────────────────────
 changelog:
   - version: 1.0.0
-    date: "2026-12-17"
-    changes: Initial version
-  - version: 1.1.0
-    date: "2026-12-18"
+    date: "2026-12-24"
     changes: >
-      Добавлены: payload.status enum, idempotency, errorHandling (DLQ),
-      schemaRegistry, servers.clickhouse-bronze, examples, changelog,
-      team members, correlation_id, business_timestamp, quality rules.
+      Первая версия для пилота. Зафиксированы: общий конверт, два
+      направления обмена, корреляционная логика, идемпотентность 24 ч,
+      SLA, DLQ, governance, security, примеры.
 
-# ─────────────────────────────────────────────────────────────────
-# Ссылки
-# ─────────────────────────────────────────────────────────────────
 links:
   - type: documentation
-    url: https://wiki.company.local/dip/orders-data-contract
+    url: https://wiki.galaktika.local/dip/kafka-bidirectional-contract
     description: Внутренняя вики DIP по контракту
-  - type: slack
-    url: https://company.slack.com/channels/dip-integration
-    description: Канал DIP Integration
